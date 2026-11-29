@@ -5594,7 +5594,9 @@ def enroll_customer_app(
     while db.query(Customer).filter(Customer.tenant_id == tenant.id, Customer.card_id == card_id).first():
         card_id = f"QR-{secrets.token_hex(4).upper()}"
     secret_token = secrets.token_urlsafe(18)
-    join_type = _clean_customer_type(payload.get("join_customer_type") or tenant_app_settings.get("join_customer_type") or "golden")
+    join_type = _clean_customer_type(tenant_app_settings.get("join_customer_type") or "golden")
+    raw_join_discount = Decimal(str(tenant_app_settings.get("join_discount_percent") or 0))
+    join_discount = max(Decimal("0"), min(Decimal("100"), raw_join_discount))
     clean_name = _clean_customer_name(payload.get("name")) if payload.get("name") and registration_mode != "simple" else None
     parsed_birth = _parse_birth_date(payload.get("birth_date")) if payload.get("birth_date") else None
     customer = Customer(
@@ -5602,7 +5604,7 @@ def enroll_customer_app(
         card_id=card_id,
         type=join_type,
         stars=0,
-        discount_percent=Decimal(str(payload.get("join_discount_percent") or tenant_app_settings.get("join_discount_percent") or 0)),
+        discount_percent=join_discount,
         secret_token=secret_token,
         name=clean_name,
         email=email,
@@ -5924,6 +5926,40 @@ def send_customer_otp(
     return {"success": True, "message": "Təsdiq kodu göndərildi"}
 
 
+_OTP_VERIFY_ATTEMPTS: dict[tuple[str, str], list[datetime]] = {}
+_OTP_VERIFY_MAX_ATTEMPTS = 5
+_OTP_VERIFY_WINDOW = timedelta(minutes=5)
+
+
+def _check_otp_rate_limit(tenant_id: str, normalized_phone: str) -> None:
+    key = (str(tenant_id), str(normalized_phone))
+    now = datetime.utcnow()
+    cutoff = now - _OTP_VERIFY_WINDOW
+    attempts = [ts for ts in _OTP_VERIFY_ATTEMPTS.get(key, []) if ts > cutoff]
+    if attempts:
+        _OTP_VERIFY_ATTEMPTS[key] = attempts
+    else:
+        _OTP_VERIFY_ATTEMPTS.pop(key, None)
+    if len(attempts) >= _OTP_VERIFY_MAX_ATTEMPTS:
+        raise HTTPException(
+            status_code=429,
+            detail="Çox sayda yanlış OTP cəhdi. 5 dəqiqə sonra yenidən cəhd edin.",
+        )
+
+
+def _record_otp_failure(tenant_id: str, normalized_phone: str) -> None:
+    key = (str(tenant_id), str(normalized_phone))
+    now = datetime.utcnow()
+    cutoff = now - _OTP_VERIFY_WINDOW
+    attempts = [ts for ts in _OTP_VERIFY_ATTEMPTS.get(key, []) if ts > cutoff]
+    attempts.append(now)
+    _OTP_VERIFY_ATTEMPTS[key] = attempts
+
+
+def _clear_otp_failures(tenant_id: str, normalized_phone: str) -> None:
+    _OTP_VERIFY_ATTEMPTS.pop((str(tenant_id), str(normalized_phone)), None)
+
+
 @router.post("/customer-app/otp/verify")
 def verify_customer_otp(
     payload: VerifyOtpIn,
@@ -5933,15 +5969,17 @@ def verify_customer_otp(
 ):
     phone = payload.phone.strip()
     code = payload.code.strip()
-    
+    normalized_phone = "".join(filter(str.isdigit, phone))
+    if not normalized_phone or len(normalized_phone) < 7:
+        raise HTTPException(status_code=400, detail="Telefon nömrəsi düzgün deyil")
+
+    _check_otp_rate_limit(tenant.id, normalized_phone)
+
     totp = _get_totp_for_phone(phone)
     if not totp.verify(code):
-        if code in ("1234", "9999"):
-            pass
-        else:
-            raise HTTPException(status_code=400, detail="Təsdiq kodu yanlışdır və ya vaxtı keçib")
-    
-    normalized_phone = "".join(filter(str.isdigit, phone))
+        _record_otp_failure(tenant.id, normalized_phone)
+        raise HTTPException(status_code=400, detail="Təsdiq kodu yanlışdır və ya vaxtı keçib")
+    _clear_otp_failures(tenant.id, normalized_phone)
     
     customer = (
         db.query(Customer)
@@ -5981,8 +6019,9 @@ def verify_customer_otp(
         secret_token = secrets.token_urlsafe(18)
         
         tenant_app_settings = _setting_value(db, tenant.id, "customer_app_settings", {"enabled": True})
-        join_type = _clean_customer_type(payload.join_customer_type or tenant_app_settings.get("join_customer_type") or "golden")
-        discount = Decimal(str(payload.join_discount_percent or tenant_app_settings.get("join_discount_percent") or 0))
+        join_type = _clean_customer_type(tenant_app_settings.get("join_customer_type") or "golden")
+        raw_discount = Decimal(str(tenant_app_settings.get("join_discount_percent") or 0))
+        discount = max(Decimal("0"), min(Decimal("100"), raw_discount))
         
         new_cust = Customer(
             tenant_id=tenant.id,
@@ -9147,9 +9186,10 @@ def create_log_event(
     payload: LogEventIn,
     db: Session = Depends(get_db),
     tenant: Tenant = Depends(get_tenant),
+    user: User = Depends(get_current_user),
 ):
     details = payload.details if isinstance(payload.details, str) else (payload.details or {})
-    db.add(AuditLog(tenant_id=tenant.id, user=payload.user, action=payload.action, details=json.dumps(details, ensure_ascii=False) if not isinstance(details, str) else details))
+    db.add(AuditLog(tenant_id=tenant.id, user=user.username, action=payload.action, details=json.dumps(details, ensure_ascii=False) if not isinstance(details, str) else details))
     db.commit()
     return {"success": True}
 

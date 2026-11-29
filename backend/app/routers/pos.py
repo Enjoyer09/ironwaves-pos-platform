@@ -716,6 +716,21 @@ def create_sale(payload: SaleCreateIn, db: Session = Depends(get_db), tenant: Te
     # P0.3 — hədiyyə həddi artıq ayardan gəlir (əvvəl hardcoded 10 idi).
     reward_threshold = _reward_threshold(customer_program)
     beverage_settings = _setting_value(db, tenant.id, "beverage_service_settings", DEFAULT_BEVERAGE_SERVICE_SETTINGS)
+    menu_price_by_name = {
+        str(row.item_name or "").strip().lower(): Decimal(str(row.price))
+        for row in db.query(MenuItem.item_name, MenuItem.price)
+        .filter(MenuItem.tenant_id == tenant.id, MenuItem.is_active == True)
+        .all()
+        if str(row.item_name or "").strip()
+    }
+    for i in payload.cart_items:
+        item_key = str(i.item_name or "").strip().lower()
+        catalog_price = menu_price_by_name.get(item_key)
+        client_price = max(Decimal("0"), Decimal(str(i.price)))
+        if catalog_price is not None and client_price < catalog_price:
+            i.price = catalog_price
+        else:
+            i.price = client_price
     subtotal = sum((Decimal(str(i.price)) * i.qty for i in payload.cart_items), Decimal("0"))
 
     # Calculate promo and standard discounts per unit

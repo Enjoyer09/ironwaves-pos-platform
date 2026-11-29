@@ -457,13 +457,14 @@ async def bolt_webhook(
     if not settings_dict.get("bolt_food_enabled"):
         raise HTTPException(status_code=400, detail="Bolt Food integration is disabled")
 
-    # 3. Read body bytes and verify signature
+    # 3. Read body bytes and verify signature (fail-closed)
     body_bytes = await request.body()
     secret_key = str(settings_dict.get("bolt_food_secret_key") or "").strip()
-    if secret_key:
-        signature = request.headers.get("X-Bolt-Signature") or ""
-        if not signature or not _verify_signature(body_bytes, secret_key, signature):
-            raise HTTPException(status_code=401, detail="Invalid X-Bolt-Signature")
+    if not secret_key:
+        raise HTTPException(status_code=401, detail="Bolt Food webhook secret is not configured")
+    signature = request.headers.get("X-Bolt-Signature") or ""
+    if not signature or not _verify_signature(body_bytes, secret_key, signature):
+        raise HTTPException(status_code=401, detail="Invalid X-Bolt-Signature")
 
     # 4. Parse payload
     try:
@@ -507,13 +508,14 @@ async def wolt_webhook(
     if not settings_dict.get("wolt_enabled"):
         raise HTTPException(status_code=400, detail="Wolt integration is disabled")
 
-    # 3. Read body bytes and verify signature
+    # 3. Read body bytes and verify signature (fail-closed)
     body_bytes = await request.body()
     secret_key = str(settings_dict.get("wolt_client_secret") or "").strip()
-    if secret_key:
-        signature = request.headers.get("X-Wolt-Signature") or ""
-        if not signature or not _verify_signature(body_bytes, secret_key, signature):
-            raise HTTPException(status_code=401, detail="Invalid X-Wolt-Signature")
+    if not secret_key:
+        raise HTTPException(status_code=401, detail="Wolt webhook secret is not configured")
+    signature = request.headers.get("X-Wolt-Signature") or ""
+    if not signature or not _verify_signature(body_bytes, secret_key, signature):
+        raise HTTPException(status_code=401, detail="Invalid X-Wolt-Signature")
 
     # 4. Parse payload
     try:

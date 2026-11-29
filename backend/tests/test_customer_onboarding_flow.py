@@ -79,11 +79,12 @@ def _seed_customer(db, tenant: Tenant, *, phone: str = "+994501234567") -> Custo
 def _otp_payload(operations, **overrides):
     base = {
         "phone": "+994501234567",
-        "code": "1234",
         "join_customer_type": "golden",
         "join_discount_percent": 0,
     }
     base.update(overrides)
+    if "code" not in base:
+        base["code"] = operations._get_totp_for_phone(base["phone"]).now()
     return operations.VerifyOtpIn(**base)
 
 

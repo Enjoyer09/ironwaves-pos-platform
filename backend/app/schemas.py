@@ -168,7 +168,7 @@ class RecipeIngredientCreateIn(BaseModel):
 
 class SaleItemIn(BaseModel):
     item_name: str
-    price: Decimal
+    price: Decimal = Field(ge=0)
     qty: int = Field(ge=1)
     category: str | None = None
     is_coffee: bool = False
