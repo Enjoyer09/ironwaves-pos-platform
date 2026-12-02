@@ -36,7 +36,7 @@ import { isBackendEnabled } from '../../api/client';
 import { formatServerUtcDateTime, formatServerUtcDateTime24, formatServerUtcTime24, localDateInputValue, localDateTimeNextStart, localDateTimeStart } from '../../lib/time';
 import { sanitizeHtmlForIframe } from '../../lib/html_sanitize';
 import { THERMAL_RECEIPT_PRINT_CSS, thermalPaperWidthOverride } from '../../lib/receipt_print_css';
-import { printDirectOrFallback, printViaLocalAgent } from '../../lib/local_print_agent';
+import { printZReportReceipt } from '../../lib/z_report_print';
 
 const DEFAULT_PRINT_SETTINGS = { use_qz: false, printer_name: '' };
 const DEFAULT_Z_REPORT_RECEIPT_SETTINGS = {
@@ -891,19 +891,24 @@ export default function ZReportPanel() {
     }
   };
 
+  const zPrintBusy = useRef(false);
+  const [zPrintPending, setZPrintPending] = useState(false);
   const printZReceiptOnly = async (htmlToPrint?: string) => {
     const html = htmlToPrint || safeZReceiptHtml || zReceiptHtml;
-    if (!html) return;
+    if (!html || zPrintBusy.current) return;
+    zPrintBusy.current = true;
+    setZPrintPending(true);
     try {
-      const res = await printDirectOrFallback(html, {
+      const res = await printZReportReceipt(html, {
         printerName: printSettings.printer_name,
         useQz: printSettings.use_qz,
         paperWidth: printSettings.paper_width,
-        allowBrowserFallback: true,
       });
       if (res.success) {
         if (res.method === 'agent') {
-          notify('success', tx(lang, 'iRonWaves Print Agent ilə çap edildi', 'Печать через Print Agent', 'Printed via Print Agent'));
+          notify(res.pending ? 'info' : 'success', res.pending
+            ? tx(lang, 'Z-hesabat çap növbəsindədir. Printerə göndərilməsi hələ təsdiqlənməyib.', 'Z-отчет в очереди. Отправка на принтер пока не подтверждена.', 'Z-report is queued. Submission to the printer is not confirmed yet.')
+            : tx(lang, 'Z-hesabat printerə göndərildi', 'Z-отчет отправлен на принтер', 'Z-report submitted to the printer'));
         } else if (res.method === 'qz') {
           notify('success', tx(lang, 'QZ Tray ilə çap edildi', 'Печать через QZ Tray', 'Printed via QZ Tray'));
         } else if (res.method === 'browser') {
@@ -916,6 +921,9 @@ export default function ZReportPanel() {
       }
     } catch (e: any) {
       notify('error', tx(lang, `Çap xətası: ${e?.message || e}`, `Ошибка печати: ${e?.message || e}`, `Print error: ${e?.message || e}`));
+    } finally {
+      zPrintBusy.current = false;
+      setZPrintPending(false);
     }
   };
 
@@ -1133,10 +1141,10 @@ export default function ZReportPanel() {
                       type="button"
                       onClick={() => void printZReceiptOnly(row.z_report_html || '')}
                       className="flex items-center gap-1.5 rounded-lg bg-yellow-400 px-3.5 py-2 text-xs sm:text-sm font-bold text-slate-950 shadow-md hover:bg-yellow-300 active:scale-95 transition"
-                      disabled={!row.z_report_html}
+                      disabled={!row.z_report_html || zPrintPending}
                     >
                       <span>🖨️</span>
-                      <span>{tx(lang, 'Çap et', 'Печать', 'Print')}</span>
+                      <span>{zPrintPending ? tx(lang, 'Göndərilir...', 'Отправка...', 'Sending...') : tx(lang, 'Çap et', 'Печать', 'Print')}</span>
                     </button>
                   </div>
                 </div>
@@ -1608,10 +1616,11 @@ export default function ZReportPanel() {
                 <button
                   type="button"
                   onClick={() => void printZReceiptOnly()}
+                  disabled={zPrintPending}
                   className="flex items-center gap-1.5 rounded-xl bg-yellow-400 px-4 py-2 text-xs sm:text-sm font-bold text-slate-950 shadow-md hover:bg-yellow-300 active:scale-95 transition-transform"
                 >
                   <span>🖨️</span>
-                  <span>{tx(lang, 'Çap Et', 'Печать', 'Print')}</span>
+                  <span>{zPrintPending ? tx(lang, 'Göndərilir...', 'Отправка...', 'Sending...') : tx(lang, 'Çap Et', 'Печать', 'Print')}</span>
                 </button>
                 <button
                   type="button"
@@ -1647,10 +1656,11 @@ export default function ZReportPanel() {
               <button
                 type="button"
                 onClick={() => void printZReceiptOnly()}
+                disabled={zPrintPending}
                 className="flex items-center gap-2 rounded-xl bg-yellow-400 px-6 py-2.5 text-sm font-black text-slate-950 shadow-xl hover:bg-yellow-300 active:scale-95 transition-transform"
               >
                 <span>🖨️</span>
-                <span>{tx(lang, 'Çap Et', 'Печать', 'Print')}</span>
+                <span>{zPrintPending ? tx(lang, 'Göndərilir...', 'Отправка...', 'Sending...') : tx(lang, 'Çap Et', 'Печать', 'Print')}</span>
               </button>
             </div>
           </div>
