@@ -139,6 +139,9 @@ def generate_text(
     if not candidates:
         candidates = ["openrouter/owl-alpha"]
 
+    if not _api_key():
+        raise RuntimeError("OpenRouter API key is not configured")
+
     last_error = None
     for model_id in candidates:
         try:
@@ -174,6 +177,13 @@ def generate_text(
             if not text:
                 raise RuntimeError("Empty response received")
             return text
+        except HTTPError as exc:
+            if exc.code in (401, 403):
+                raise
+            import logging
+            logger = logging.getLogger(__name__)
+            logger.warning(f"Model {model_id} failed with error: {exc}. Trying fallback model if available...")
+            last_error = exc
         except Exception as exc:
             import logging
             logger = logging.getLogger(__name__)
@@ -210,6 +220,9 @@ def generate_chat(
     if not candidates:
         candidates = ["openrouter/owl-alpha"]
 
+    if not _api_key():
+        raise RuntimeError("OpenRouter API key is not configured")
+
     last_error = None
     for model_id in candidates:
         try:
@@ -238,6 +251,13 @@ def generate_chat(
             if not text:
                 raise RuntimeError("Empty response received")
             return text
+        except HTTPError as exc:
+            if exc.code in (401, 403):
+                raise
+            import logging
+            logger = logging.getLogger(__name__)
+            logger.warning(f"Model {model_id} failed with error: {exc}. Trying fallback model if available...")
+            last_error = exc
         except Exception as exc:
             import logging
             logger = logging.getLogger(__name__)

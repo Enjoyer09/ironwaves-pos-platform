@@ -6,12 +6,14 @@ Backup hədəfi: webhook URL və/və ya lokal disk.
 Scheduler hər saat yoxlama edir, vaxtı gələn tenant-ları backup edir.
 """
 
+import gc
 import gzip
 import hashlib
 import hmac
 import json
 import logging
 import os
+import tempfile
 import threading
 import time
 import urllib.request
@@ -75,7 +77,10 @@ logger = logging.getLogger("ironwaves.backup_scheduler")
 # Bakı vaxt zonası: UTC+4
 BAKU_UTC_OFFSET = timezone(timedelta(hours=4))
 DEFAULT_BACKUP_HOUR = 3  # Default: gecə saat 03:00
+DEFAULT_BACKUP_WEEKDAY = 6  # Default: Bazar günü (Python weekday: 0=B.e., 6=Bazar)
+DEFAULT_BACKUP_AUDIT_LOG_DAYS = 30  # Default: son 30 günün audit logları (0 = hamısı)
 SCHEDULER_CHECK_INTERVAL = 3600  # Hər saat yoxla (saniyə)
+STREAM_BATCH_SIZE = 500  # yield_per batch ölçüsü (RAM-ı aşağı saxlayır)
 BACKUP_DIR = Path("/app/backups")  # Server-dəki backup qovluğu
 MAX_LOCAL_BACKUPS = 7  # Hər tenant üçün max saxlanacaq backup sayı
 
@@ -111,200 +116,162 @@ def _all_cols(model, *, exclude: set[str] | None = None) -> list[str]:
 # Per-tenant backup builder
 # ──────────────────────────────────────────
 
-def _build_tenant_backup(db: Session, tenant: Tenant) -> dict:
-    """Bir tenant üçün tam JSON backup yaradır."""
+def _iter_tenant_rows(db: Session, model, tenant_id: str, extra_filter=None):
+    """
+    Model sətirlərini batch-lərlə stream edir ki, bütün cədvəl RAM-da toplanmasın.
+    Hər batch-dən sonra identity map təmizlənir.
+    """
+    q = db.query(model).filter(model.tenant_id == tenant_id)
+    if extra_filter is not None:
+        q = q.filter(extra_filter)
+    count = 0
+    for row in q.yield_per(STREAM_BATCH_SIZE):
+        yield row
+        db.expunge(row)
+        count += 1
+        if count % STREAM_BATCH_SIZE == 0:
+            db.expire_all()
+
+
+def _write_json_array_section(gz_file, key: str, items_iter, *, first: bool = False) -> None:
+    """JSON obyektinin bir açar-massiv bölməsini birbaşa gzip stream-ə yazır."""
+    prefix = "" if first else ","
+    gz_file.write(f'{prefix}{json.dumps(key)}:[')
+    wrote_any = False
+    for item in items_iter:
+        if wrote_any:
+            gz_file.write(",")
+        gz_file.write(json.dumps(item, ensure_ascii=False, default=str))
+        wrote_any = True
+    gz_file.write("]")
+
+
+def _audit_log_cutoff() -> datetime | None:
+    """audit_logs üçün cutoff tarixi (env: BACKUP_AUDIT_LOG_DAYS, default 30, 0 = hamısı)."""
+    raw = os.environ.get("BACKUP_AUDIT_LOG_DAYS", str(DEFAULT_BACKUP_AUDIT_LOG_DAYS)).strip()
+    try:
+        days = int(raw)
+    except ValueError:
+        days = DEFAULT_BACKUP_AUDIT_LOG_DAYS
+    if days <= 0:
+        return None
+    return datetime.utcnow() - timedelta(days=days)
+
+
+def _stream_tenant_backup_to_gzip(db: Session, tenant: Tenant, output_path: Path) -> tuple[int, int]:
+    """
+    Bir tenant üçün tam JSON backup-ı birbaşa gzip fayla stream edir (OOM-safe).
+    Qaytarır: (original_uncompressed_bytes, compressed_bytes).
+
+    Böyük HTML sütunları (Sale.receipt_html, Shift.z_report_html) çıxarılır,
+    yalnız uzunluqları saxlanılır.
+    """
     tid = tenant.id
+    tenant_slug = tenant.slug
+    tenant_name = tenant.name
+    timestamp = datetime.now(tz=timezone.utc).isoformat()
 
-    def _q(model):
-        return db.query(model).filter(model.tenant_id == tid).all()
-
-    # Settings bundle
-    settings_rows = _q(Setting)
-    settings_bundle = {}
-    for s in settings_rows:
+    # Settings bundle (kiçik cədvəl)
+    settings_bundle: dict[str, Any] = {}
+    for s in _iter_tenant_rows(db, Setting, tid):
         try:
             settings_bundle[s.key] = json.loads(s.value) if s.value else None
         except (json.JSONDecodeError, TypeError):
             settings_bundle[s.key] = s.value
 
-    return {
-        "_backup_version": "2.0",
-        "_backup_timestamp": datetime.now(tz=timezone.utc).isoformat(),
-        "_tenant_id": tid,
-        "_tenant_slug": tenant.slug,
-        "_tenant_name": tenant.name,
-        # ── İstifadəçilər (həssas data olmadan) ──
-        "users": [
-            _serialize_row(r, ["id", "tenant_id", "username", "email", "role", "is_active", "created_at"])
-            for r in _q(User)
-        ],
-        # ── Menyu ──
-        "menu_items": [
-            _serialize_row(r, _all_cols(MenuItem))
-            for r in _q(MenuItem)
-        ],
-        # ── Satışlar ──
-        "sales": [
-            {**_serialize_row(r, [c for c in _all_cols(Sale) if c != "items_json"]),
-             "items": safe_json_list(r.items_json)}
-            for r in _q(Sale)
-        ],
-        # ── Maliyyə (legacy) ──
-        "finance": [
-            _serialize_row(r, _all_cols(FinanceEntry))
-            for r in _q(FinanceEntry)
-        ],
-        # ── Masalar ──
-        "tables": [
-            _serialize_row(r, _all_cols(Table))
-            for r in _q(Table)
-        ],
-        # ── Mətbəx sifarişləri ──
-        "kitchen_orders": [
-            {**_serialize_row(r, [c for c in _all_cols(KitchenOrder) if c != "items_json"]),
-             "items": safe_json_list(r.items_json)}
-            for r in _q(KitchenOrder)
-        ],
-        # ── Anbar ──
-        "inventory": [
-            _serialize_row(r, _all_cols(InventoryItem))
-            for r in _q(InventoryItem)
-        ],
-        # ── Müştərilər ──
-        "customers": [
-            _serialize_row(r, _all_cols(Customer))
-            for r in _q(Customer)
-        ],
-        "customer_consents": [
-            _serialize_row(r, _all_cols(CustomerConsent))
-            for r in _q(CustomerConsent)
-        ],
-        # ── Reseptlər ──
-        "recipes": [
-            _serialize_row(r, _all_cols(Recipe))
-            for r in _q(Recipe)
-        ],
-        # ── Happy hours ──
-        "happy_hours": [
-            _serialize_row(r, _all_cols(HappyHour))
-            for r in _q(HappyHour)
-        ],
-        # ── Növbə təhvil-təslimi ──
-        "shift_handovers": [
-            _serialize_row(r, _all_cols(ShiftHandover))
-            for r in _q(ShiftHandover)
-        ],
-        # ── Parametrlər ──
-        "settings": settings_bundle,
-        # ── Bildirişlər ──
-        "notifications": [
-            _serialize_row(r, _all_cols(Notification))
-            for r in _q(Notification)
-        ],
-        # ── Biznes profili ──
-        "business_profile": [
-            _serialize_row(r, _all_cols(BusinessProfile))
-            for r in _q(BusinessProfile)
-        ],
-        # ── Audit logları ──
-        "logs": [
-            _serialize_row(r, _all_cols(AuditLog))
-            for r in _q(AuditLog)
-        ],
-        # ═══════════════════════════════════════
-        # ── Yeni əlavə olunan cədvəllər (v2.0) ──
-        # ═══════════════════════════════════════
-        "shifts": [
-            {**_serialize_row(r, _all_cols(Shift, exclude={"z_report_html"})),
-             "z_report_html_length": len(r.z_report_html or "")}
-            for r in _q(Shift)
-        ],
-        "floor_plans": [
-            _serialize_row(r, _all_cols(FloorPlan))
-            for r in _q(FloorPlan)
-        ],
-        "guests": [
-            _serialize_row(r, _all_cols(Guest))
-            for r in _q(Guest)
-        ],
-        "reservations": [
-            _serialize_row(r, _all_cols(Reservation))
-            for r in _q(Reservation)
-        ],
-        "table_sessions": [
-            _serialize_row(r, _all_cols(TableSession))
-            for r in _q(TableSession)
-        ],
-        "checks": [
-            _serialize_row(r, _all_cols(Check))
-            for r in _q(Check)
-        ],
-        "order_rounds": [
-            _serialize_row(r, _all_cols(OrderRound))
-            for r in _q(OrderRound)
-        ],
-        "order_items": [
-            {**_serialize_row(r, [c for c in _all_cols(OrderItem) if c != "modifier_json"]),
-             "modifiers": safe_json_list(r.modifier_json)}
-            for r in _q(OrderItem)
-        ],
-        "item_status_logs": [
-            _serialize_row(r, _all_cols(ItemStatusLog))
-            for r in _q(ItemStatusLog)
-        ],
-        "payments": [
-            _serialize_row(r, _all_cols(Payment))
-            for r in _q(Payment)
-        ],
-        "finance_accounts": [
-            _serialize_row(r, _all_cols(FinanceAccount))
-            for r in _q(FinanceAccount)
-        ],
-        "finance_transactions": [
-            _serialize_row(r, _all_cols(FinanceTransaction))
-            for r in _q(FinanceTransaction)
-        ],
-        "finance_ledger_entries": [
-            _serialize_row(r, _all_cols(FinanceLedgerEntry))
-            for r in _q(FinanceLedgerEntry)
-        ],
-        "finance_reconciliations": [
-            _serialize_row(r, _all_cols(FinanceReconciliation))
-            for r in _q(FinanceReconciliation)
-        ],
-        "reward_claims": [
-            _serialize_row(r, _all_cols(RewardClaim))
-            for r in _q(RewardClaim)
-        ],
-        "feedback_entries": [
-            _serialize_row(r, _all_cols(FeedbackEntry))
-            for r in _q(FeedbackEntry)
-        ],
-        "feedback_coupons": [
-            _serialize_row(r, _all_cols(FeedbackCoupon))
-            for r in _q(FeedbackCoupon)
-        ],
-        "loyalty_ledger": [
-            _serialize_row(r, _all_cols(LoyaltyLedgerEntry))
-            for r in _q(LoyaltyLedgerEntry)
-        ],
-        "staff_notifications": [
-            _serialize_row(r, _all_cols(StaffNotification))
-            for r in _q(StaffNotification)
-        ],
-        "doner_batches": [
-            _serialize_row(r, _all_cols(DonerBatch))
-            for r in _q(DonerBatch)
-        ],
-        "waste_logs": [
-            _serialize_row(r, _all_cols(WasteLog))
-            for r in _q(WasteLog)
-        ],
-        "agent_insights": [
-            _serialize_row(r, _all_cols(AgentInsight))
-            for r in _q(AgentInsight)
-        ],
-    }
+    audit_cutoff = _audit_log_cutoff()
+    audit_filter = AuditLog.created_at >= audit_cutoff if audit_cutoff is not None else None
+
+    sale_cols = [c for c in _all_cols(Sale, exclude={"receipt_html"}) if c != "items_json"]
+    ko_cols = [c for c in _all_cols(KitchenOrder) if c != "items_json"]
+    shift_cols = _all_cols(Shift, exclude={"z_report_html"})
+    oi_cols = [c for c in _all_cols(OrderItem) if c != "modifier_json"]
+
+    table_sections: list[tuple[str, Any]] = [
+        ("users", (_serialize_row(r, ["id", "tenant_id", "username", "email", "role", "is_active", "created_at"]) for r in _iter_tenant_rows(db, User, tid))),
+        ("menu_items", (_serialize_row(r, _all_cols(MenuItem)) for r in _iter_tenant_rows(db, MenuItem, tid))),
+        ("sales", ({**_serialize_row(r, sale_cols), "items": safe_json_list(r.items_json), "receipt_html_length": len(r.receipt_html or "")} for r in _iter_tenant_rows(db, Sale, tid))),
+        ("finance", (_serialize_row(r, _all_cols(FinanceEntry)) for r in _iter_tenant_rows(db, FinanceEntry, tid))),
+        ("tables", (_serialize_row(r, _all_cols(Table)) for r in _iter_tenant_rows(db, Table, tid))),
+        ("kitchen_orders", ({**_serialize_row(r, ko_cols), "items": safe_json_list(r.items_json)} for r in _iter_tenant_rows(db, KitchenOrder, tid))),
+        ("inventory", (_serialize_row(r, _all_cols(InventoryItem)) for r in _iter_tenant_rows(db, InventoryItem, tid))),
+        ("customers", (_serialize_row(r, _all_cols(Customer)) for r in _iter_tenant_rows(db, Customer, tid))),
+        ("customer_consents", (_serialize_row(r, _all_cols(CustomerConsent)) for r in _iter_tenant_rows(db, CustomerConsent, tid))),
+        ("recipes", (_serialize_row(r, _all_cols(Recipe)) for r in _iter_tenant_rows(db, Recipe, tid))),
+        ("happy_hours", (_serialize_row(r, _all_cols(HappyHour)) for r in _iter_tenant_rows(db, HappyHour, tid))),
+        ("shift_handovers", (_serialize_row(r, _all_cols(ShiftHandover)) for r in _iter_tenant_rows(db, ShiftHandover, tid))),
+        ("notifications", (_serialize_row(r, _all_cols(Notification)) for r in _iter_tenant_rows(db, Notification, tid))),
+        ("business_profile", (_serialize_row(r, _all_cols(BusinessProfile)) for r in _iter_tenant_rows(db, BusinessProfile, tid))),
+        ("logs", (_serialize_row(r, _all_cols(AuditLog)) for r in _iter_tenant_rows(db, AuditLog, tid, extra_filter=audit_filter))),
+        ("shifts", ({**_serialize_row(r, shift_cols), "z_report_html_length": len(r.z_report_html or "")} for r in _iter_tenant_rows(db, Shift, tid))),
+        ("floor_plans", (_serialize_row(r, _all_cols(FloorPlan)) for r in _iter_tenant_rows(db, FloorPlan, tid))),
+        ("guests", (_serialize_row(r, _all_cols(Guest)) for r in _iter_tenant_rows(db, Guest, tid))),
+        ("reservations", (_serialize_row(r, _all_cols(Reservation)) for r in _iter_tenant_rows(db, Reservation, tid))),
+        ("table_sessions", (_serialize_row(r, _all_cols(TableSession)) for r in _iter_tenant_rows(db, TableSession, tid))),
+        ("checks", (_serialize_row(r, _all_cols(Check)) for r in _iter_tenant_rows(db, Check, tid))),
+        ("order_rounds", (_serialize_row(r, _all_cols(OrderRound)) for r in _iter_tenant_rows(db, OrderRound, tid))),
+        ("order_items", ({**_serialize_row(r, oi_cols), "modifiers": safe_json_list(r.modifier_json)} for r in _iter_tenant_rows(db, OrderItem, tid))),
+        ("item_status_logs", (_serialize_row(r, _all_cols(ItemStatusLog)) for r in _iter_tenant_rows(db, ItemStatusLog, tid))),
+        ("payments", (_serialize_row(r, _all_cols(Payment)) for r in _iter_tenant_rows(db, Payment, tid))),
+        ("finance_accounts", (_serialize_row(r, _all_cols(FinanceAccount)) for r in _iter_tenant_rows(db, FinanceAccount, tid))),
+        ("finance_transactions", (_serialize_row(r, _all_cols(FinanceTransaction)) for r in _iter_tenant_rows(db, FinanceTransaction, tid))),
+        ("finance_ledger_entries", (_serialize_row(r, _all_cols(FinanceLedgerEntry)) for r in _iter_tenant_rows(db, FinanceLedgerEntry, tid))),
+        ("finance_reconciliations", (_serialize_row(r, _all_cols(FinanceReconciliation)) for r in _iter_tenant_rows(db, FinanceReconciliation, tid))),
+        ("reward_claims", (_serialize_row(r, _all_cols(RewardClaim)) for r in _iter_tenant_rows(db, RewardClaim, tid))),
+        ("feedback_entries", (_serialize_row(r, _all_cols(FeedbackEntry)) for r in _iter_tenant_rows(db, FeedbackEntry, tid))),
+        ("feedback_coupons", (_serialize_row(r, _all_cols(FeedbackCoupon)) for r in _iter_tenant_rows(db, FeedbackCoupon, tid))),
+        ("loyalty_ledger", (_serialize_row(r, _all_cols(LoyaltyLedgerEntry)) for r in _iter_tenant_rows(db, LoyaltyLedgerEntry, tid))),
+        ("staff_notifications", (_serialize_row(r, _all_cols(StaffNotification)) for r in _iter_tenant_rows(db, StaffNotification, tid))),
+        ("doner_batches", (_serialize_row(r, _all_cols(DonerBatch)) for r in _iter_tenant_rows(db, DonerBatch, tid))),
+        ("waste_logs", (_serialize_row(r, _all_cols(WasteLog)) for r in _iter_tenant_rows(db, WasteLog, tid))),
+        ("agent_insights", (_serialize_row(r, _all_cols(AgentInsight)) for r in _iter_tenant_rows(db, AgentInsight, tid))),
+    ]
+
+    class _CountingUtf8Writer:
+        def __init__(self, gz_binary):
+            self._gz = gz_binary
+            self.byte_count = 0
+
+        def write(self, s: str) -> int:
+            b = s.encode("utf-8")
+            self._gz.write(b)
+            self.byte_count += len(b)
+            return len(s)
+
+    with gzip.open(output_path, "wb", compresslevel=6) as gz_raw:
+        w = _CountingUtf8Writer(gz_raw)
+        w.write("{")
+        meta = {
+            "_backup_version": "2.1",
+            "_backup_timestamp": timestamp,
+            "_tenant_id": tid,
+            "_tenant_slug": tenant_slug,
+            "_tenant_name": tenant_name,
+            "settings": settings_bundle,
+        }
+        first = True
+        for k, v in meta.items():
+            prefix = "" if first else ","
+            w.write(f'{prefix}{json.dumps(k)}:{json.dumps(v, ensure_ascii=False, default=str)}')
+            first = False
+        for section_key, items_iter in table_sections:
+            _write_json_array_section(w, section_key, items_iter, first=False)
+        w.write("}")
+        original_size = w.byte_count
+
+    db.expire_all()
+    gc.collect()
+    compressed_size = output_path.stat().st_size
+    return original_size, compressed_size
+
+
+def _build_tenant_backup(db: Session, tenant: Tenant) -> dict:
+    """Geri uyğunluq üçün: streaming gzip-dən dict oxuyub qaytarır."""
+    with tempfile.TemporaryDirectory(prefix="ironwaves_backup_") as tmpdir:
+        gz_path = Path(tmpdir) / "backup.json.gz"
+        _stream_tenant_backup_to_gzip(db, tenant, gz_path)
+        with gzip.open(gz_path, "rt", encoding="utf-8") as f:
+            return json.load(f)
 
 
 # ──────────────────────────────────────────
@@ -442,6 +409,7 @@ def _get_tenant_backup_settings(db: Session, tenant_id: str) -> dict:
     keys = [
         "backup_enabled", "backup_webhook_url", "backup_webhook_secret",
         "backup_hour", "backup_target", "backup_local_path",
+        "backup_frequency", "backup_weekday",
     ]
     rows = (
         db.query(Setting)
@@ -461,8 +429,38 @@ def _get_tenant_backup_settings(db: Session, tenant_id: str) -> dict:
                     val = DEFAULT_BACKUP_HOUR
             except (ValueError, TypeError):
                 val = DEFAULT_BACKUP_HOUR
+        elif r.key == "backup_frequency":
+            freq = str(val or "daily").strip().lower()
+            val = freq if freq in ("daily", "weekly") else "daily"
+        elif r.key == "backup_weekday":
+            try:
+                day = int(val)
+                val = day if 0 <= day <= 6 else DEFAULT_BACKUP_WEEKDAY
+            except (ValueError, TypeError):
+                val = DEFAULT_BACKUP_WEEKDAY
         result[r.key] = val
     return result
+
+
+def _should_run_backup(cfg: dict, now_baku: datetime) -> tuple[bool, str]:
+    """Backup-ın bu saat/gün işə düşüb-düşməyəcəyini yoxlayır."""
+    if not cfg.get("backup_enabled", False):
+        return False, "Mərkəzi backup söndürülüb (backup_enabled = False)."
+
+    backup_hour = int(cfg.get("backup_hour", DEFAULT_BACKUP_HOUR))
+    if now_baku.hour != backup_hour:
+        return False, f"Cari saat ({now_baku.hour:02d}) mərkəzi backup saatına ({backup_hour:02d}) uyğun deyil."
+
+    frequency = str(cfg.get("backup_frequency") or "daily").strip().lower()
+    if frequency == "weekly":
+        backup_weekday = int(cfg.get("backup_weekday", DEFAULT_BACKUP_WEEKDAY))
+        if now_baku.weekday() != backup_weekday:
+            return (
+                False,
+                f"Həftəlik backup: cari gün ({now_baku.weekday()}) təyin olunan günə ({backup_weekday}) uyğun deyil.",
+            )
+
+    return True, f"Backup vaxtı gəldi ({now_baku.hour:02d}:00 Bakı, rejim={frequency})."
 
 
 def _get_central_backup_tenant_ids(db: Session, super_tenant_id: str) -> list[str]:
@@ -487,7 +485,6 @@ def _set_setting_value(db: Session, tenant_id: str, key: str, value: str):
         s = Setting(id=str(uuid.uuid4()), tenant_id=tenant_id, key=key)
         db.add(s)
     s.value = value
-    s.updated_at = datetime.utcnow()
 
 
 def _log_central_backup_result(
@@ -616,7 +613,7 @@ def _send_central_backup_webhook(
 
 def _process_central_backup_for_tenant(db: Session, tenant: Tenant, cfg: dict) -> bool:
     """
-    Bir tenant üçün mərkəzi backup-ı hazırlayır, şifrələyir və hədəflərə ötürür.
+    Bir tenant üçün mərkəzi backup-ı streaming gzip ilə hazırlayır, opsional şifrələyir və hədəflərə ötürür.
     Nəticəni cədvəldə loqlayır.
     """
     tenant_id = tenant.id
@@ -634,56 +631,65 @@ def _process_central_backup_for_tenant(db: Session, tenant: Tenant, cfg: dict) -
             logger.info("Mərkəzi backup: Tenant %s üçün heç bir backup hədəfi seçilməyib.", tenant_slug)
             return True
 
-        logger.info("Mərkəzi backup: Tenant %s üçün backup yaradılır (hədəf: %s)...", tenant_slug, backup_target)
-        backup_data = _build_tenant_backup(db, tenant)
+        logger.info("Mərkəzi backup: Tenant %s üçün streaming backup yaradılır (hədəf: %s)...", tenant_slug, backup_target)
 
-        original_bytes = json.dumps(backup_data, ensure_ascii=False, default=str).encode("utf-8")
-        compressed_bytes = gzip.compress(original_bytes, compresslevel=6)
-
-        # Şifrələmə yoxlanışı
-        encryption_key = os.environ.get("SYSTEM_BACKUP_ENCRYPTION_KEY", "").strip()
-        is_encrypted = False
-        final_payload = compressed_bytes
-
-        if encryption_key:
-            try:
-                # 32-baytlıq URL-safe base64 açar çıxarılır
-                key = base64.urlsafe_b64encode(hashlib.sha256(encryption_key.encode("utf-8")).digest())
-                fernet = Fernet(key)
-                final_payload = fernet.encrypt(compressed_bytes)
-                is_encrypted = True
-            except Exception as enc_err:
-                logger.error("Tenant %s şifrələmə xətası: %s", tenant_slug, str(enc_err))
-                _log_central_backup_result(
-                    db,
-                    tenant_id=tenant_id,
-                    tenant_slug=tenant_slug,
-                    status="failed",
-                    detail=f"Şifrələmə xətası: {str(enc_err)[:200]}"
-                )
-                return False
-
-        results = []
-        timestamp = datetime.now(tz=BAKU_UTC_OFFSET).strftime("%Y%m%d_%H%M%S")
-        filename = f"{tenant_slug}_backup_{timestamp}.json.gz"
-        if is_encrypted:
-            filename += ".enc"
-
-        # Diskə yazma
-        if has_disk:
-            disk_ok, disk_msg = _save_central_backup_to_disk(final_payload, tenant_slug, filename, local_path)
-            results.append(f"Disk: {'✅' if disk_ok else '❌'} {disk_msg}")
-
-        # Webhook göndərmə
-        if has_webhook:
-            webhook_ok, webhook_msg = _send_central_backup_webhook(
-                webhook_url, final_payload, tenant_slug, filename,
-                original_size=len(original_bytes),
-                compressed_size=len(compressed_bytes),
-                secret=webhook_secret,
-                is_encrypted=is_encrypted
+        with tempfile.TemporaryDirectory(prefix="ironwaves_central_backup_") as tmpdir:
+            gz_path = Path(tmpdir) / f"{tenant_slug}.json.gz"
+            original_size, compressed_size = _stream_tenant_backup_to_gzip(db, tenant, gz_path)
+            logger.info(
+                "Mərkəzi backup: Tenant %s sıxışdırıldı — raw: %.2f MB, gzip: %.2f MB",
+                tenant_slug,
+                original_size / (1024 * 1024),
+                compressed_size / (1024 * 1024),
             )
-            results.append(f"Webhook: {'✅' if webhook_ok else '❌'} {webhook_msg}")
+
+            # Şifrələmə yoxlanışı
+            encryption_key = os.environ.get("SYSTEM_BACKUP_ENCRYPTION_KEY", "").strip()
+            is_encrypted = False
+            final_payload = gz_path.read_bytes()
+
+            if encryption_key:
+                try:
+                    key = base64.urlsafe_b64encode(hashlib.sha256(encryption_key.encode("utf-8")).digest())
+                    fernet = Fernet(key)
+                    final_payload = fernet.encrypt(final_payload)
+                    is_encrypted = True
+                except Exception as enc_err:
+                    logger.error("Tenant %s şifrələmə xətası: %s", tenant_slug, str(enc_err))
+                    _log_central_backup_result(
+                        db,
+                        tenant_id=tenant_id,
+                        tenant_slug=tenant_slug,
+                        status="failed",
+                        detail=f"Şifrələmə xətası: {str(enc_err)[:200]}"
+                    )
+                    return False
+
+            results = []
+            timestamp = datetime.now(tz=BAKU_UTC_OFFSET).strftime("%Y%m%d_%H%M%S")
+            filename = f"{tenant_slug}_backup_{timestamp}.json.gz"
+            if is_encrypted:
+                filename += ".enc"
+
+            # Diskə yazma
+            if has_disk:
+                disk_ok, disk_msg = _save_central_backup_to_disk(final_payload, tenant_slug, filename, local_path)
+                results.append(f"Disk: {'✅' if disk_ok else '❌'} {disk_msg}")
+
+            # Webhook göndərmə
+            if has_webhook:
+                webhook_ok, webhook_msg = _send_central_backup_webhook(
+                    webhook_url, final_payload, tenant_slug, filename,
+                    original_size=original_size,
+                    compressed_size=compressed_size,
+                    secret=webhook_secret,
+                    is_encrypted=is_encrypted
+                )
+                results.append(f"Webhook: {'✅' if webhook_ok else '❌'} {webhook_msg}")
+
+            payload_size = len(final_payload)
+            del final_payload
+            gc.collect()
 
         detail = " | ".join(results)
         success = "❌" not in detail
@@ -694,7 +700,7 @@ def _process_central_backup_for_tenant(db: Session, tenant: Tenant, cfg: dict) -
             tenant_slug=tenant_slug,
             status="success" if success else "failed",
             detail=detail,
-            backup_size_bytes=len(final_payload)
+            backup_size_bytes=payload_size
         )
 
         if success:
@@ -722,7 +728,7 @@ def _process_central_backup_for_tenant(db: Session, tenant: Tenant, cfg: dict) -
 def _scheduler_loop():
     """
     Mərkəzi backup scheduler döngüsü — hər saat başı yoxlayır.
-    Super Admin-in təyin etdiyi mərkəzi backup saatında işləyir.
+    Super Admin-in təyin etdiyi mərkəzi backup saatında və günündə (daily/weekly) işləyir.
     """
     logger.info("Mərkəzi Backup Scheduler başladı (hər saat yoxlama, default saat: %02d:00 Bakı)",
                 DEFAULT_BACKUP_HOUR)
@@ -737,84 +743,85 @@ def _scheduler_loop():
                          wait_seconds / 60, next_check.hour)
             time.sleep(wait_seconds)
 
-        current_hour = datetime.now(tz=BAKU_UTC_OFFSET).hour
-        logger.info("═══ Mərkəzi Backup yoxlama başladı (Bakı saatı: %02d:00) ═══", current_hour)
+        now_baku = datetime.now(tz=BAKU_UTC_OFFSET)
+        logger.info("═══ Mərkəzi Backup yoxlama başladı (Bakı saatı: %02d:00, həftə günü: %d) ═══",
+                    now_baku.hour, now_baku.weekday())
 
         try:
+            # 1. Qısa DB sessiyası: yalnız config və tenant siyahısını oxu, dərhal bağla (idle-in-transaction olmasın!)
             with SessionLocal() as db:
-                # 1. Super tenant-ı tapırıq
                 super_tenant = db.query(Tenant).filter(Tenant.slug == settings.platform_tenant_slug).first()
                 if not super_tenant:
                     logger.warning("Super Tenant tapılmadı! Platforma settings-də 'platform_tenant_slug' yoxlayın.")
                     continue
+                super_tenant_id = super_tenant.id
 
-                # 2. Super tenant-ın backup parametrlərini oxuyuruq
-                cfg = _get_tenant_backup_settings(db, super_tenant.id)
-                if not cfg.get("backup_enabled", False):
-                    logger.info("Mərkəzi backup söndürülüb (backup_enabled = False).")
+                cfg = _get_tenant_backup_settings(db, super_tenant_id)
+                should_run, reason = _should_run_backup(cfg, now_baku)
+                if not should_run:
+                    logger.info(reason)
                     continue
 
-                backup_hour = cfg.get("backup_hour", DEFAULT_BACKUP_HOUR)
-                if current_hour != backup_hour:
-                    logger.info("Cari saat (%02d) mərkəzi backup saatına (%02d) uyğun deyil.", current_hour, backup_hour)
+                logger.info("Mərkəzi backup başlayır: %s", reason)
+
+                enabled_ids = _get_central_backup_tenant_ids(db, super_tenant_id)
+                if not enabled_ids:
+                    logger.info("Mərkəzi backup siyahısı boşdur (central_backup_tenant_ids=[]). Heç bir tenant backup edilmir.")
                     continue
 
-                logger.info("Mərkəzi backup saatı gəldi (%02d:00 Bakı). Backup prosesi başlayır...", backup_hour)
-
-                # 3. Backup olunacaq tenant siyahısını oxuyuruq
-                enabled_ids = _get_central_backup_tenant_ids(db, super_tenant.id)
-                
-                # Bütün aktiv tenant-ları çəkirik
                 active_tenants = db.query(Tenant).filter(Tenant.status == "active").all()
-                
-                tenants_to_process = []
-                for tenant in active_tenants:
-                    # Super tenant həmişə daxildir, digərləri isə siyahıda varsa
-                    if tenant.slug == settings.platform_tenant_slug or tenant.id in enabled_ids:
-                        tenants_to_process.append(tenant)
+                tenants_to_process = [
+                    (t.id, t.slug)
+                    for t in active_tenants
+                    if t.id in enabled_ids
+                ]
 
-                if not tenants_to_process:
-                    logger.info("Backup olunacaq heç bir tenant tapılmadı.")
-                    continue
+            if not tenants_to_process:
+                logger.info("Backup olunacaq aktiv tenant tapılmadı.")
+                continue
 
-                logger.info("Mərkəzi backup olunacaq tenantlar: %s", [t.slug for t in tenants_to_process])
+            logger.info("Mərkəzi backup olunacaq tenantlar: %s", [slug for _, slug in tenants_to_process])
 
-                success_count = 0
-                failed_count = 0
-                
-                for tenant in tenants_to_process:
+            success_count = 0
+            failed_count = 0
+
+            # 2. Hər tenant öz qısa DB sessiyasında işlənir (outer sessiya artıq bağlıdır)
+            for tenant_id, tenant_slug in tenants_to_process:
+                try:
+                    with SessionLocal() as tenant_db:
+                        tenant = tenant_db.query(Tenant).filter(Tenant.id == tenant_id).first()
+                        if not tenant:
+                            continue
+                        ok = _process_central_backup_for_tenant(tenant_db, tenant, cfg)
+                        if ok:
+                            success_count += 1
+                        else:
+                            failed_count += 1
+                except Exception as t_err:
+                    logger.error("Tenant %s central backup exception: %s", tenant_slug, str(t_err))
+                    failed_count += 1
                     try:
-                        with SessionLocal() as tenant_db:
-                            ok = _process_central_backup_for_tenant(tenant_db, tenant, cfg)
-                            if ok:
-                                success_count += 1
-                            else:
-                                failed_count += 1
-                    except Exception as t_err:
-                        logger.error("Tenant %s central backup exception: %s", tenant.slug, str(t_err))
-                        failed_count += 1
-                        try:
-                            with SessionLocal() as log_db:
-                                _log_central_backup_result(
-                                    log_db,
-                                    tenant_id=tenant.id,
-                                    tenant_slug=tenant.slug,
-                                    status="failed",
-                                    detail=f"Kritik Xəta: {str(t_err)[:300]}"
-                                )
-                        except Exception:
-                            pass
+                        with SessionLocal() as log_db:
+                            _log_central_backup_result(
+                                log_db,
+                                tenant_id=tenant_id,
+                                tenant_slug=tenant_slug,
+                                status="failed",
+                                detail=f"Kritik Xəta: {str(t_err)[:300]}"
+                            )
+                    except Exception:
+                        pass
 
-                # Super tenant settings-ə nəticəni yazırıq
-                status_str = "success" if failed_count == 0 else "failed"
-                timestamp_str = datetime.now(tz=BAKU_UTC_OFFSET).isoformat()
-                
-                _set_setting_value(db, super_tenant.id, "last_backup_status", status_str)
-                _set_setting_value(db, super_tenant.id, "last_backup_at", timestamp_str)
-                db.commit()
-                
-                logger.info("═══ Mərkəzi backup prosesi tamamlandı: Uğurlu: %d, Xətalı: %d ═══", 
-                            success_count, failed_count)
+            # 3. Nəticəni qısa sessiya ilə yaz
+            status_str = "success" if failed_count == 0 else "failed"
+            timestamp_str = datetime.now(tz=BAKU_UTC_OFFSET).isoformat()
+            with SessionLocal() as status_db:
+                _set_setting_value(status_db, super_tenant_id, "last_backup_status", status_str)
+                _set_setting_value(status_db, super_tenant_id, "last_backup_at", timestamp_str)
+                status_db.commit()
+
+            logger.info("═══ Mərkəzi backup prosesi tamamlandı: Uğurlu: %d, Xətalı: %d ═══",
+                        success_count, failed_count)
 
         except Exception as e:
             logger.error("Mərkəzi backup scheduler xətası: %s", str(e)[:300])

@@ -187,11 +187,21 @@ def _loop() -> None:
     while True:
         try:
             with SessionLocal() as db:
-                if _try_lock(db):
-                    try:
-                        run_cycle(db)
-                    finally:
-                        _unlock(db)
+                if db.bind.dialect.name == "postgresql":
+                    # Pin lock/unlock to the same physical connection so commit/recycle cannot lose ownership.
+                    with db.bind.connect() as lock_conn:
+                        acquired = bool(lock_conn.execute(text("SELECT pg_try_advisory_lock(:k)"), {"k": SHADOW_LOCK_KEY}).scalar())
+                        if acquired:
+                            try:
+                                run_cycle(db)
+                            finally:
+                                try:
+                                    if not lock_conn.invalidated:
+                                        lock_conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": SHADOW_LOCK_KEY})
+                                except Exception:
+                                    logger.warning("gl_shadow advisory unlock failed", exc_info=True)
+                else:
+                    run_cycle(db)
         except Exception:
             logger.error("gl_shadow cycle crashed", exc_info=True)
         time.sleep(interval)

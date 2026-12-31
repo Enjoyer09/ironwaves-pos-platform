@@ -2090,7 +2090,7 @@ def get_central_backup_tenants(
             "name": t.name,
             "slug": t.slug,
             "domain": t.domain,
-            "central_backup_enabled": t.id in enabled_ids or t.slug == app_settings.platform_tenant_slug
+            "central_backup_enabled": t.id in enabled_ids
         })
     return result
 
@@ -2170,10 +2170,7 @@ def run_central_backup_now(
     
     active_tenants = db.query(Tenant).filter(Tenant.status == "active").all()
     
-    tenants_to_process = []
-    for t in active_tenants:
-        if t.slug == app_settings.platform_tenant_slug or t.id in enabled_ids:
-            tenants_to_process.append(t)
+    tenants_to_process = [t for t in active_tenants if t.id in enabled_ids]
             
     if not tenants_to_process:
         raise HTTPException(status_code=400, detail="Yedəklənəcək heç bir restoran seçilməyib")
