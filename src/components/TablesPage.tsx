@@ -99,26 +99,33 @@ export default function TablesPage({ isActive = true }: { isActive?: boolean }) 
   const tenant_id = user?.tenant_id || 'tenant_default';
   const [isOnline, setIsOnline] = useState(typeof navigator !== 'undefined' ? navigator.onLine : true);
 
-  // Auto-detect mobile phone or tablet / touchscreen — no manual override, always re-detect on load
-  const [isMobileView] = useState<boolean>(() => {
+  // Reactive mobile phone/narrow-tablet detection (< 1024px) so 15" touch POS monitors
+  // (e.g. 1280x800, 1366x768) keep the full desktop header and module tabs visible.
+  const [isMobileView, setIsMobileView] = useState<boolean>(() => {
     if (typeof window !== 'undefined') {
-      const isTouch = window.matchMedia?.('(pointer: coarse)').matches;
-      const isSmallScreen = window.innerWidth < 1024;
-      return Boolean(isSmallScreen || isTouch);
+      return window.innerWidth < 1024;
     }
     return false;
   });
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onResize = () => setIsMobileView(window.innerWidth < 1024);
+    onResize();
+    window.addEventListener('resize', onResize, { passive: true });
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
-  // 90-Second Inactivity Auto-Lock timer for Waiter Mode safety (relaxed from 30s to prevent interrupting orders)
+  // Inactivity Auto-Lock timer for Waiter Mode safety (90s idle, relaxed to 240s when actively composing an order)
   useEffect(() => {
     if (!isMobileView || !isActive) return;
     let timer: number;
     const resetTimer = () => {
       window.clearTimeout(timer);
+      const timeoutMs = viewTableIdRef.current ? 240000 : 90000;
       timer = window.setTimeout(() => {
         window.dispatchEvent(new CustomEvent('trigger-fast-switch'));
-      }, 90000); // 90s timeout
+      }, timeoutMs);
     };
 
     resetTimer();
@@ -230,7 +237,7 @@ export default function TablesPage({ isActive = true }: { isActive?: boolean }) 
     if (isBahaYLabHost) return 'modern';
     const fromSettings = String(tenantSettings.session_settings?.tables_ui_mode || tenantSettings.tables_ui_mode || '').toLowerCase();
     if (fromSettings === 'modern' || fromSettings === 'classic') return fromSettings;
-    return 'classic';
+    return 'modern';
   });
 
   useEffect(() => {
@@ -2625,7 +2632,7 @@ export default function TablesPage({ isActive = true }: { isActive?: boolean }) 
                           role="tab"
                           aria-selected={tableWorkspaceTab === tabKey}
                           onClick={() => setTableWorkspaceTab(tabKey)}
-	                          className={`rounded-xl px-4 py-2 text-xs font-bold transition active:scale-95 taktil-target ${tableWorkspaceTab === tabKey ? 'bg-yellow-400 text-slate-950 shadow-md shadow-yellow-500/20 border border-yellow-300/60' : 'border border-slate-600/80 bg-slate-800/50 text-slate-200 hover:bg-slate-700/60 hover:border-slate-500/80'}`}
+	                          className={`min-h-11 rounded-xl px-4 py-2.5 text-xs font-bold transition active:scale-95 taktil-target ${tableWorkspaceTab === tabKey ? 'bg-yellow-400 text-slate-950 shadow-md shadow-yellow-500/20 border border-yellow-300/60' : 'border border-slate-600/80 bg-slate-800/50 text-slate-200 hover:bg-slate-700/60 hover:border-slate-500/80'}`}
                         >
                           {label}
                         </button>
@@ -2694,6 +2701,7 @@ export default function TablesPage({ isActive = true }: { isActive?: boolean }) 
 	                        }}
 	                        sentItems={sentDisplayItems}
 	                        onVoidItem={(item) => { setItemActionTarget({ item, action: 'VOID' }); }}
+	                        onMarkServed={(itemName, qty) => markReadyItemServed(t.id, itemName, qty)}
 	                        readyCount={readyItems.length}
 	                        onTabChange={(tab) => setTableWorkspaceTab(tab as any)}
 	                        onBack={() => closeTableDetail()}
@@ -2787,11 +2795,28 @@ export default function TablesPage({ isActive = true }: { isActive?: boolean }) 
                                   )}
                                   <div className="text-xs text-slate-400 mt-0.5">{Number(row.price || 0).toFixed(2)} ₼</div>
                                 </div>
-                                <div className="flex items-center gap-2">
-                                  <button type="button" className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-600 text-sm font-bold text-slate-200 hover:bg-slate-800" onClick={() => updateRoundDraftQty(String(row.id), Number(row.qty || 0) - 1)}>−</button>
-                                  <div className="min-w-6 text-center text-sm font-bold text-slate-100">{row.qty}</div>
-                                  <button type="button" className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-600 text-sm font-bold text-slate-200 hover:bg-slate-800" onClick={() => updateRoundDraftQty(String(row.id), Number(row.qty || 0) + 1)}>+</button>
-                                  <button type="button" className="flex h-7 w-7 items-center justify-center rounded-lg border border-rose-300/40 bg-rose-500/10 text-xs font-bold text-rose-200 hover:bg-rose-500/20" onClick={() => updateRoundDraftQty(String(row.id), 0)}>✕</button>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <button
+                                    type="button"
+                                    aria-label={Number(row.qty || 0) <= 1 ? tx(lang, 'Sil', 'Удалить', 'Remove') : tx(lang, 'Azalt', 'Уменьшить', 'Decrease')}
+                                    className={`flex h-11 w-11 items-center justify-center rounded-xl border text-base font-black transition active:scale-95 ${
+                                      Number(row.qty || 0) <= 1
+                                        ? 'border-rose-400/40 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25'
+                                        : 'border-slate-600 bg-slate-800/80 text-slate-100 hover:bg-slate-700'
+                                    }`}
+                                    onClick={() => updateRoundDraftQty(String(row.id), Number(row.qty || 0) - 1)}
+                                  >
+                                    {Number(row.qty || 0) <= 1 ? '🗑' : '−'}
+                                  </button>
+                                  <div className="min-w-7 text-center text-sm font-black text-slate-100 tabular-nums">{row.qty}</div>
+                                  <button
+                                    type="button"
+                                    aria-label={tx(lang, 'Artır', 'Увеличить', 'Increase')}
+                                    className="flex h-11 w-11 items-center justify-center rounded-xl border border-amber-400/60 bg-amber-400 text-base font-black text-slate-950 transition active:scale-95 hover:brightness-105"
+                                    onClick={() => updateRoundDraftQty(String(row.id), Number(row.qty || 0) + 1)}
+                                  >
+                                    +
+                                  </button>
                                 </div>
                               </div>
                             ))

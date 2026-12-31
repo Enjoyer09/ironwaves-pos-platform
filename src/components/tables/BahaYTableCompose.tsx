@@ -40,6 +40,7 @@ type BahaYTableComposeProps = {
   // Sent items
   sentItems: any[];
   onVoidItem?: (item: any) => void;
+  onMarkServed?: (itemName: string, qty: number) => void;
   // Tabs
   readyCount: number;
   onTabChange: (tab: string) => void;
@@ -98,7 +99,7 @@ const DraftRowItem = memo(({
               const next = courseNo === 1 ? 2 : courseNo === 2 ? 3 : 1;
               onUpdateCourse(String(row.id), next);
             }}
-            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border text-[10px] font-black transition active:scale-90 ${
+            className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border text-xs font-black transition active:scale-90 ${
               courseNo === 1
                 ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
                 : courseNo === 2
@@ -136,38 +137,33 @@ const DraftRowItem = memo(({
         </button>
       </div>
 
-      {/* Right: Compact Touch Stepper & Remove */}
+      {/* Right: Touch-safe 44x44 Stepper (qty=1 minus turns into trash to prevent mis-tap deletes) */}
       <div className="flex items-center gap-1 shrink-0">
         <div className="flex items-center gap-1 rounded-xl bg-[#121519] p-0.5 border border-white/10">
           <button
             type="button"
-            aria-label={tx(lang, 'Azalt', 'Уменьшить', 'Decrease')}
-            className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#262b33] text-slate-200 text-sm font-black transition active:scale-90 hover:bg-slate-700"
+            aria-label={Number(row.qty || 1) <= 1 ? tx(lang, 'Sil', 'Удалить', 'Remove') : tx(lang, 'Azalt', 'Уменьшить', 'Decrease')}
+            className={`flex h-11 w-11 items-center justify-center rounded-lg text-base font-black transition active:scale-90 ${
+              Number(row.qty || 1) <= 1
+                ? 'bg-rose-500/15 text-rose-300 hover:bg-rose-500/25'
+                : 'bg-[#262b33] text-slate-200 hover:bg-slate-700'
+            }`}
             onClick={() => onUpdateQty(String(row.id), Number(row.qty || 0) - 1)}
           >
-            −
+            {Number(row.qty || 1) <= 1 ? <Trash2 size={16} /> : '−'}
           </button>
-          <div className="w-6 text-center text-xs font-black text-white select-none tabular-nums">
+          <div className="w-7 text-center text-sm font-black text-white select-none tabular-nums">
             {row.qty}
           </div>
           <button
             type="button"
             aria-label={tx(lang, 'Artır', 'Увеличить', 'Increase')}
-            className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#F6B100] text-slate-950 text-sm font-black transition active:scale-90 hover:brightness-105"
+            className="flex h-11 w-11 items-center justify-center rounded-lg bg-[#F6B100] text-slate-950 text-base font-black transition active:scale-90 hover:brightness-105"
             onClick={() => onUpdateQty(String(row.id), Number(row.qty || 0) + 1)}
           >
             +
           </button>
         </div>
-        <button
-          type="button"
-          aria-label={tx(lang, 'Sil', 'Удалить', 'Remove')}
-          onClick={() => onUpdateQty(String(row.id), 0)}
-          className="flex h-8 w-7 items-center justify-center rounded-lg border border-rose-500/25 bg-rose-500/10 text-xs font-bold text-rose-300 transition active:scale-90 hover:bg-rose-500/20"
-          title={tx(lang, 'Sətiri sil', 'Удалить строку', 'Remove line')}
-        >
-          ✕
-        </button>
       </div>
     </div>
   );
@@ -181,7 +177,7 @@ function BahaYTableCompose(props: BahaYTableComposeProps) {
     onSearchChange, onCategoryChange, onSelectItem, roundDraft,
     draftRows, draftTotal, draftSendError, onClearDrafts, onUpdateQty, onSend,
     tableOccupied, userCanEdit, onSettle, onCancelTable,
-    sentItems, onVoidItem,
+    sentItems, onVoidItem, onMarkServed,
     readyCount, onTabChange,
     onBack, summerPromoEnabled, onUpdateNote,
     tableLabel, guestCount, waiterName,
@@ -476,14 +472,26 @@ function BahaYTableCompose(props: BahaYTableComposeProps) {
                             <span className="font-black text-slate-300 tabular-nums shrink-0">{it.qty}×</span>
                             <span className="truncate font-semibold text-slate-200">{it.item_name}</span>
                           </div>
-                          <div className="flex items-center gap-2 shrink-0">
-                            <span className="text-[10px] font-medium text-slate-400 hidden sm:inline">{statusLabel}</span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="text-[10px] font-medium text-slate-300 hidden sm:inline">{statusLabel}</span>
                             <span className="font-bold text-slate-200 tabular-nums">{price} ₼</span>
+                            {status === 'READY' && onMarkServed && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  tapFeedback();
+                                  onMarkServed(String(it.item_name || ''), Number(it.qty || 1));
+                                }}
+                                className="min-h-9 rounded-lg border border-emerald-400/50 bg-emerald-500/20 px-2.5 py-1 text-[11px] font-black text-emerald-200 transition active:scale-90 hover:bg-emerald-500/30"
+                              >
+                                ✓ {tx(lang, 'Verildi', 'Подано', 'Served')}
+                              </button>
+                            )}
                             {canVoid && onVoidItem && (
                               <button
                                 type="button"
                                 onClick={() => onVoidItem(it)}
-                                className="rounded-md border border-rose-500/30 bg-rose-500/10 px-2 py-1 text-[10px] font-bold text-rose-300 transition active:scale-90 hover:bg-rose-500/20"
+                                className="min-h-9 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-[11px] font-bold text-rose-300 transition active:scale-90 hover:bg-rose-500/20"
                               >
                                 {tx(lang, 'Ləğv', 'Отм.', 'Void')}
                               </button>

@@ -68,13 +68,13 @@ export default function PaymentModal(props: PaymentModalProps) {
         {/* Header: Table Label + Due Now Total */}
         <div className="flex items-center justify-between border-b border-slate-800 pb-3.5">
           <div>
-            <div className="text-xs font-bold uppercase tracking-wider text-slate-400">
+            <div className="text-xs font-bold uppercase tracking-wider text-slate-300">
               {tx(lang, 'Hesabı Bağla · Ödəniş Ekranı', 'Оплата счёта', 'Checkout & Payment')}
             </div>
             <h3 className="text-xl font-black text-white mt-0.5">{table.label}</h3>
           </div>
           <div className="text-right">
-            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
               {tx(lang, 'Ödəniləcək Yekun', 'К оплате', 'Amount Due')}
             </div>
             <div className="text-2xl font-black text-amber-400 tabular-nums">
@@ -334,7 +334,7 @@ export default function PaymentModal(props: PaymentModalProps) {
                 <button
                   type="button"
                   onClick={() => onSplitCashChange(dueNow.toFixed(2))}
-                  className={`h-10 rounded-xl border text-xs font-black transition active:scale-95 ${
+                  className={`h-11 rounded-xl border text-xs font-black transition active:scale-95 ${
                     cashPaid.equals(dueNow) && splitCash !== '0'
                       ? 'border-emerald-400 bg-emerald-400 text-slate-950'
                       : 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
@@ -347,7 +347,7 @@ export default function PaymentModal(props: PaymentModalProps) {
                     key={val}
                     type="button"
                     onClick={() => onSplitCashChange(val.toFixed(2))}
-                    className={`h-10 rounded-xl border text-xs font-black transition active:scale-95 tabular-nums ${
+                    className={`h-11 rounded-xl border text-xs font-black transition active:scale-95 tabular-nums ${
                       Number(splitCash) === val
                         ? 'border-amber-300 bg-amber-400 text-slate-950'
                         : 'border-slate-700/80 bg-slate-900 text-slate-200 hover:bg-slate-800'
@@ -369,8 +369,8 @@ export default function PaymentModal(props: PaymentModalProps) {
                   onChange={(e) => onSplitCashChange(e.target.value || '0')}
                 />
                 <div className="flex flex-col items-end justify-center rounded-xl border border-slate-800 bg-slate-900/90 px-3.5 h-11 min-w-[135px]">
-                  <span className="text-[10px] font-bold uppercase text-slate-400">
-                    {tx(lang, 'Qalıq (Sdaca)', 'Сдача', 'Change')}
+                  <span className="text-[10px] font-bold uppercase text-slate-300">
+                    {tx(lang, 'Qaytarılacaq qalıq', 'Сдача', 'Change')}
                   </span>
                   <span className={`text-sm font-black tabular-nums ${cashPaid.greaterThan(dueNow) ? 'text-emerald-400' : 'text-slate-200'}`}>
                     {change.toFixed(2)} ₼
@@ -391,7 +391,7 @@ export default function PaymentModal(props: PaymentModalProps) {
                 <span className="text-xs font-bold text-slate-300">
                   {tx(lang, 'Neçə hissəyə bölünsün?', 'На сколько частей разделить?', 'Split into how many parts?')} ({guestCount} {tx(lang, 'qonaq', 'гостей', 'guests')})
                 </span>
-                <div className="flex items-center gap-1">
+                <div className="flex items-center gap-1.5">
                   {[2, 3, 4, 5].map((c) => (
                     <button
                       key={c}
@@ -401,10 +401,10 @@ export default function PaymentModal(props: PaymentModalProps) {
                         onSplitCountChange(String(norm));
                         onSplitPartsChange(buildEqualSplitParts(norm, splitBasis));
                       }}
-                      className={`h-8 w-8 rounded-lg text-xs font-black transition ${
+                      className={`h-11 w-11 rounded-xl text-sm font-black transition active:scale-95 ${
                         participantCount === c
-                          ? 'bg-amber-400 text-slate-950'
-                          : 'bg-slate-800 text-slate-300 border border-slate-700'
+                          ? 'bg-amber-400 text-slate-950 shadow-sm'
+                          : 'bg-slate-800 text-slate-200 border border-slate-700'
                       }`}
                     >
                       {c}
@@ -414,9 +414,9 @@ export default function PaymentModal(props: PaymentModalProps) {
               </div>
               <div className="space-y-2 max-h-40 overflow-y-auto pr-1">
                 {(splitParts.length === participantCount ? splitParts : buildEqualSplitParts(participantCount, splitBasis)).map((part, idx) => (
-                  <div key={`split_part_${idx}`} className="grid grid-cols-[1fr_110px] gap-2">
+                  <div key={`split_part_${idx}`} className="grid grid-cols-[1fr_116px] gap-2">
                     <input
-                      className="neon-input !min-h-10 h-10 text-sm font-bold tabular-nums"
+                      className="neon-input !min-h-11 h-11 text-sm font-bold tabular-nums"
                       type="number"
                       min={0}
                       step="0.01"
@@ -428,7 +428,7 @@ export default function PaymentModal(props: PaymentModalProps) {
                       placeholder={`${tx(lang, 'Hissə', 'Часть', 'Part')} ${idx + 1}`}
                     />
                     <select
-                      className="neon-input !min-h-10 h-10 text-xs font-bold"
+                      className="neon-input !min-h-11 h-11 text-xs font-bold"
                       value={part.method}
                       onChange={(e) => {
                         const next = splitParts.length === participantCount ? [...splitParts] : buildEqualSplitParts(participantCount, splitBasis);
@@ -442,7 +442,7 @@ export default function PaymentModal(props: PaymentModalProps) {
                   </div>
                 ))}
               </div>
-              <div className="flex items-center justify-between text-xs text-slate-400 pt-1 border-t border-slate-800/80 tabular-nums">
+              <div className="flex items-center justify-between text-xs text-slate-300 pt-1 border-t border-slate-800/80 tabular-nums">
                 <span>{tx(lang, 'Bölünəcək məbləğ', 'Сумма к разделению', 'Amount to split')}: {splitBasis.toFixed(2)} ₼</span>
                 <span className={diff.abs().greaterThan(0.01) ? 'text-rose-300 font-bold' : 'text-emerald-300 font-bold'}>
                   {tx(lang, 'Fərq', 'Разница', 'Diff')}: {diff.toFixed(2)} ₼

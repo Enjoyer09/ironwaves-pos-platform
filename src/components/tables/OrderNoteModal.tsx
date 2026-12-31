@@ -136,14 +136,14 @@ export default function OrderNoteModal({
               value={noteText}
               onChange={(e) => setNoteText(e.target.value)}
               placeholder={tx(lang, 'Sifariş qeydi daxil edin...', 'Введите примечание...', 'Type order note...')}
-              className="neon-input h-11 w-full text-sm font-bold pr-9 focus:ring-yellow-300/20"
-              autoFocus
+              className="neon-input h-11 w-full text-sm font-bold pr-11 focus:ring-yellow-300/20"
             />
             {noteText && (
               <button
                 type="button"
+                aria-label={tx(lang, 'Qeydi təmizlə', 'Очистить', 'Clear note')}
                 onClick={() => setNoteText('')}
-                className="absolute right-2.5 flex h-6 w-6 items-center justify-center rounded-full bg-slate-800 text-xs text-slate-400 hover:text-slate-200"
+                className="absolute right-1 flex h-9 w-9 items-center justify-center rounded-lg bg-slate-800 text-xs text-slate-300 hover:text-white"
               >
                 ✕
               </button>
@@ -214,9 +214,10 @@ export default function OrderNoteModal({
                   <span className="truncate text-xs">{mod}</span>
                   <button
                     type="button"
+                    aria-label={tx(lang, 'Şablonu sil', 'Удалить шаблон', 'Delete preset')}
                     title={tx(lang, 'Şablonu sil', 'Удалить шаблон', 'Delete preset')}
                     onClick={(e) => handleRemovePreset(e, mod)}
-                    className="opacity-0 group-hover:opacity-100 hover:text-rose-400 text-slate-500 text-[11px] px-1 transition"
+                    className="ml-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-400 opacity-70 hover:bg-rose-500/15 hover:text-rose-300 hover:opacity-100 text-sm transition"
                   >
                     ×
                   </button>
@@ -228,11 +229,11 @@ export default function OrderNoteModal({
       </div>
 
         {/* Bottom Actions */}
-        <div className="mt-3 border-t border-slate-800 pt-3 flex gap-2">
+        <div className="mt-3 border-t border-slate-800 pt-3 flex gap-2.5">
           <button
             type="button"
             onClick={onClose}
-            className="flex-1 rounded-xl border border-slate-700 bg-slate-800/80 py-2.5 text-xs font-bold text-slate-300 hover:bg-slate-700 active:scale-95 taktil-target"
+            className="flex-1 min-h-11 rounded-xl border border-slate-700 bg-slate-800/80 py-2.5 text-sm font-bold text-slate-200 hover:bg-slate-700 active:scale-95 taktil-target"
           >
             {tx(lang, 'Ləğv et', 'Отмена', 'Cancel')}
           </button>
@@ -240,7 +241,7 @@ export default function OrderNoteModal({
             type="button"
             onClick={handleSave}
             disabled={saving}
-            className="flex-1 rounded-xl bg-gradient-to-b from-yellow-400 to-amber-500 py-2.5 text-xs font-black text-slate-950 shadow-md shadow-yellow-500/10 active:scale-95 hover:brightness-105 taktil-target disabled:opacity-50"
+            className="flex-1 min-h-11 rounded-xl bg-gradient-to-b from-yellow-400 to-amber-500 py-2.5 text-sm font-black text-slate-950 shadow-md shadow-yellow-500/10 active:scale-95 hover:brightness-105 taktil-target disabled:opacity-50"
           >
             {tx(lang, 'Yadda Saxla', 'Сохранить', 'Save')}
           </button>

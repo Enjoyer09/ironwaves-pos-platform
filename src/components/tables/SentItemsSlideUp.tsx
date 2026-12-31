@@ -59,15 +59,12 @@ export default function SentItemsSlideUp({ lang, items, userCanEdit, onClose, on
         style={{ maxHeight: 'min(92dvh, calc(100vh - 48px))', minHeight: '40vh' }}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-slate-700/60 px-5 py-4">
-          <div>
-            <div className="text-base font-bold text-slate-100">{tx(lang, 'Göndərilmişlər', 'Отправленные', 'Sent Items')}</div>
-            <div className="text-xs text-slate-400">{items.length} {tx(lang, 'məhsul', 'позиций', 'items')}</div>
+        <div className="flex items-center justify-between gap-2 border-b border-slate-700/60 px-4 py-3 sm:px-5">
+          <div className="min-w-0">
+            <div className="text-base font-bold text-slate-100 truncate">{tx(lang, 'Göndərilmişlər', 'Отправленные', 'Sent Items')}</div>
+            <div className="text-xs text-slate-300">{items.length} {tx(lang, 'məhsul', 'позиций', 'items')}</div>
           </div>
-          <div className="flex items-center gap-2">
-            <button type="button" onClick={onClose} className="min-h-10 rounded-xl border border-cyan-400/60 bg-cyan-500/20 px-3 text-sm font-bold text-cyan-50">
-              ← {tx(lang, 'Yeni sifarişə qayıt', 'Вернуться к новому заказу', 'Back to new order')}
-            </button>
+          <div className="flex items-center gap-2 shrink-0">
             {userCanEdit && voidableItems.length > 0 && (
               <button
                 type="button"
@@ -75,16 +72,23 @@ export default function SentItemsSlideUp({ lang, items, userCanEdit, onClose, on
                   setBatchMode(!batchMode);
                   if (!batchMode) setSelectedIds([]);
                 }}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition border active:scale-95 ${
+                className={`min-h-11 px-3.5 rounded-xl text-xs font-bold transition border active:scale-95 whitespace-nowrap ${
                   batchMode
                     ? 'border-amber-400 bg-amber-400/20 text-amber-200'
-                    : 'border-slate-700 bg-slate-800/60 text-slate-300 hover:text-white'
+                    : 'border-slate-700 bg-slate-800/70 text-slate-200 hover:text-white'
                 }`}
               >
-                {batchMode ? tx(lang, 'Fərdi seçim', 'Поштучно', 'Single Select') : tx(lang, '☑️ Toplu Ləğv', '☑️ Групповая отмена', '☑️ Batch Void')}
+                {batchMode ? tx(lang, 'Fərdi seçim', 'Поштучно', 'Single') : tx(lang, 'Toplu Ləğv', 'Групп. отмена', 'Batch Void')}
               </button>
             )}
-            <button type="button" onClick={onClose} className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-600/60 bg-slate-800/60 text-lg font-bold text-slate-300 transition hover:bg-slate-700/60">✕</button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={tx(lang, 'Bağla', 'Закрыть', 'Close')}
+              className="flex h-11 w-11 items-center justify-center rounded-xl border border-slate-600/70 bg-slate-800/80 text-lg font-bold text-slate-200 transition hover:bg-slate-700 active:scale-95"
+            >
+              ✕
+            </button>
           </div>
         </div>
 
@@ -141,10 +145,12 @@ export default function SentItemsSlideUp({ lang, items, userCanEdit, onClose, on
                   }}
                   className={`rounded-xl border px-4 py-3 transition ${
                     isTerminal
-                      ? 'border-slate-800/50 opacity-30'
+                      ? 'border-slate-800/50 opacity-40'
                       : isSelected
                       ? 'border-amber-400 bg-amber-500/15 ring-1 ring-amber-400/50 opacity-100'
-                      : 'border-slate-700/50 bg-slate-900/40 hover:bg-slate-900/60 opacity-50'
+                      : batchMode && !isSelected
+                      ? 'border-slate-700/50 bg-slate-900/40 hover:bg-slate-900/60 opacity-70'
+                      : 'border-slate-700/60 bg-slate-900/65 hover:bg-slate-900/85 opacity-100'
                   }`}
                 >
                   <div className="flex items-center gap-3">

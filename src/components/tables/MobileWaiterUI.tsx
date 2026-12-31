@@ -40,12 +40,16 @@ export default function MobileWaiterUI({
   onPrintPreCheck,
 }: MobileWaiterUIProps) {
   const [searchTerm, setSearchTerm] = useState('');
+  const [showSearchBar, setShowSearchBar] = useState(false);
   const [statusFilter, setStatusFilter] = useState<'all' | 'mine' | 'free' | 'occupied' | 'ready' | 'bill'>('all');
   const [quickOpenTable, setQuickOpenTable] = useState<any | null>(null);
+  const [quickActionTable, setQuickActionTable] = useState<any | null>(null);
   const [quickGuestCount, setQuickGuestCount] = useState('2');
   const [openingLoading, setOpeningLoading] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [kitchenAlertToast, setKitchenAlertToast] = useState<{ tableLabel: string; count: number } | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressTriggeredRef = useRef(false);
 
   // Sound preference for kitchen ready notifications
   const [soundEnabled, setSoundEnabled] = useState<boolean>(() => {
@@ -195,12 +199,34 @@ export default function MobileWaiterUI({
   }, [tables, activeFloorId, searchTerm, statusFilter, readyTableIds, currentUsername]);
 
   const handleTableTap = async (table: any) => {
+    if (longPressTriggeredRef.current) {
+      longPressTriggeredRef.current = false;
+      return;
+    }
     await nativeHapticImpact(ImpactStyle.Light);
     if (!table.is_occupied) {
       setQuickOpenTable(table);
       setQuickGuestCount(String(table.capacity || 2));
     } else {
       onSelectTable(table);
+    }
+  };
+
+  const handleTablePressStart = (table: any) => {
+    if (!table.is_occupied) return;
+    longPressTriggeredRef.current = false;
+    if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current);
+    longPressTimerRef.current = window.setTimeout(() => {
+      longPressTriggeredRef.current = true;
+      void nativeHapticImpact(ImpactStyle.Medium);
+      setQuickActionTable(table);
+    }, 480);
+  };
+
+  const handleTablePressEnd = () => {
+    if (longPressTimerRef.current) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
     }
   };
 
@@ -305,13 +331,29 @@ export default function MobileWaiterUI({
             </div>
           </div>
 
-          {/* Quick Shift Actions Bar */}
+          {/* Quick Shift Actions Bar (all >= 44x44px touch targets) */}
           <div className="flex items-center gap-1.5 sm:gap-2">
+            {/* Collapsible search toggle */}
+            <button
+              type="button"
+              onClick={() => setShowSearchBar((prev) => !prev)}
+              aria-label={tx(lang, 'Masa axtar', 'Поиск стола', 'Search table')}
+              className={`flex h-11 w-11 items-center justify-center rounded-xl border transition-all active:scale-95 ${
+                showSearchBar || searchTerm
+                  ? 'border-amber-400/60 bg-amber-400/15 text-amber-300'
+                  : 'border-slate-800 bg-slate-800/60 text-slate-300 hover:bg-slate-700/60'
+              }`}
+              title={tx(lang, 'Masa axtar', 'Поиск стола', 'Search table')}
+            >
+              <Search size={18} />
+            </button>
+
             {/* Sound alert toggle button */}
             <button
               type="button"
               onClick={toggleSound}
-              className={`flex h-10 w-10 items-center justify-center rounded-xl border transition-all active:scale-95 ${
+              aria-label={soundEnabled ? tx(lang, 'Mətbəx səsi: Aktiv', 'Звук кухни: Вкл', 'Kitchen sound: On') : tx(lang, 'Mətbəx səsi: Səssiz', 'Звук кухни: Выкл', 'Kitchen sound: Off')}
+              className={`flex h-11 w-11 items-center justify-center rounded-xl border transition-all active:scale-95 ${
                 soundEnabled 
                   ? 'border-cyan-500/40 bg-cyan-500/10 text-cyan-300 hover:bg-cyan-500/20' 
                   : 'border-slate-800 bg-slate-800/40 text-slate-500 hover:text-slate-400'
@@ -325,7 +367,8 @@ export default function MobileWaiterUI({
             <button
               type="button"
               onClick={toggleGridMode}
-              className="md:hidden flex h-10 w-10 items-center justify-center rounded-xl border border-slate-800 bg-slate-800/60 text-slate-300 hover:bg-slate-700/60 active:scale-95 transition"
+              aria-label={mobileGridMode === 'comfort' ? tx(lang, 'Yığcam rejim', 'Компактно', 'Compact') : tx(lang, 'Geniş kartlar', 'Крупно', 'Comfort')}
+              className="md:hidden flex h-11 w-11 items-center justify-center rounded-xl border border-slate-800 bg-slate-800/60 text-slate-300 hover:bg-slate-700/60 active:scale-95 transition"
               title={mobileGridMode === 'comfort' ? tx(lang, 'Yığcam rejim', 'Компактно', 'Compact') : tx(lang, 'Geniş kartlar', 'Крупно', 'Comfort')}
             >
               {mobileGridMode === 'comfort' ? <Grid size={18} /> : <Smartphone size={18} />}
@@ -336,7 +379,8 @@ export default function MobileWaiterUI({
               type="button"
               onClick={handleManualRefresh}
               disabled={isRefreshing}
-              className={`flex h-10 w-10 items-center justify-center rounded-xl border border-slate-800 bg-slate-800/60 text-slate-300 hover:bg-slate-700/60 active:scale-95 transition ${
+              aria-label={tx(lang, 'Yenilə', 'Обновить', 'Refresh')}
+              className={`flex h-11 w-11 items-center justify-center rounded-xl border border-slate-800 bg-slate-800/60 text-slate-300 hover:bg-slate-700/60 active:scale-95 transition ${
                 isRefreshing ? 'animate-spin text-amber-400' : ''
               }`}
               title={tx(lang, 'Yenilə', 'Обновить', 'Refresh')}
@@ -348,7 +392,8 @@ export default function MobileWaiterUI({
             <button
               type="button"
               onClick={onFastSwitch}
-              className="flex h-10 px-3 items-center gap-1.5 rounded-xl border border-slate-700/80 bg-slate-800/80 text-xs font-bold text-slate-200 hover:bg-slate-700 hover:text-white active:scale-95 transition shadow-sm"
+              aria-label={tx(lang, 'İstifadəçini dəyiş / PIN kilidi', 'Сменить пользователя / PIN', 'Switch user / PIN')}
+              className="flex h-11 min-w-11 px-3 items-center justify-center gap-1.5 rounded-xl border border-slate-700/80 bg-slate-800/80 text-xs font-bold text-slate-200 hover:bg-slate-700 hover:text-white active:scale-95 transition shadow-sm"
               title={tx(lang, 'İstifadəçini dəyiş / PIN kilidi', 'Сменить пользователя / PIN', 'Switch user / PIN')}
             >
               <UserCheck size={16} className="text-amber-400" />
@@ -362,7 +407,7 @@ export default function MobileWaiterUI({
           <button
             type="button"
             onClick={async () => { await nativeHapticImpact(ImpactStyle.Light); setActiveFloorId(''); }}
-            className={`flex-none flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition-all ${
+            className={`flex-none min-h-11 flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition-all ${
               !activeFloorId
                 ? 'bg-gradient-to-r from-amber-400 to-amber-500 text-slate-950 shadow-md shadow-amber-500/20 scale-[1.02]'
                 : 'border border-slate-800 bg-slate-800/50 text-slate-300 hover:border-slate-700 active:scale-95'
@@ -384,7 +429,7 @@ export default function MobileWaiterUI({
                 key={fp.id}
                 type="button"
                 onClick={async () => { await nativeHapticImpact(ImpactStyle.Light); setActiveFloorId(fp.id); }}
-                className={`flex-none flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition-all ${
+                className={`flex-none min-h-11 flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition-all ${
                   active
                     ? 'bg-gradient-to-r from-amber-400 to-amber-500 text-slate-950 shadow-md shadow-amber-500/20 scale-[1.02]'
                     : 'border border-slate-800 bg-slate-800/50 text-slate-300 hover:border-slate-700 active:scale-95'
@@ -405,31 +450,33 @@ export default function MobileWaiterUI({
         </div>
       </header>
 
-      {/* ─── SEARCH & FILTER CHIPS ─── */}
-      <div className="shrink-0 border-b border-slate-800/60 bg-[#0b101c]/80 backdrop-blur-md px-4 py-2.5 sm:px-6 space-y-2">
-        {/* Search Bar with Instant Clear */}
-        <div className="relative">
-          <input
-            type="text"
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder={tx(lang, 'Masa nömrəsi və ya ad ilə axtarın...', 'Поиск по номеру или названию стола...', 'Search table # or name...')}
-            className="w-full rounded-2xl border border-slate-800 bg-slate-900/90 pl-10 pr-9 py-2.5 text-xs sm:text-sm font-semibold text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-400/40 focus:border-amber-400/60 transition shadow-inner"
-          />
-          <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-          {searchTerm && (
+      {/* ─── SEARCH (COLLAPSIBLE) & FILTER CHIPS ─── */}
+      <div className="shrink-0 border-b border-slate-800/60 bg-[#0b101c]/80 backdrop-blur-md px-4 py-2 sm:px-6 space-y-2">
+        {/* Collapsible Search Bar (saves +46px vertical space when hidden) */}
+        {(showSearchBar || searchTerm) && (
+          <div className="relative">
+            <input
+              type="text"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder={tx(lang, 'Masa nömrəsi və ya ad ilə axtarın...', 'Поиск по номеру или названию стола...', 'Search table # or name...')}
+              className="w-full min-h-11 rounded-2xl border border-slate-800 bg-slate-900/90 pl-10 pr-11 py-2.5 text-xs sm:text-sm font-semibold text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-400/40 focus:border-amber-400/60 transition shadow-inner"
+            />
+            <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
             <button
               type="button"
-              onClick={() => setSearchTerm('')}
-              className="absolute right-3 top-1/2 -translate-y-1/2 h-5 w-5 rounded-full bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center text-xs"
+              aria-label={tx(lang, 'Bağla', 'Закрыть', 'Close')}
+              onClick={() => { setSearchTerm(''); setShowSearchBar(false); }}
+              className="absolute right-1.5 top-1/2 -translate-y-1/2 h-9 w-9 rounded-full bg-slate-800 text-slate-300 hover:text-white flex items-center justify-center text-xs"
             >
               ✕
             </button>
-          )}
-        </div>
+          </div>
+        )}
 
-        {/* Status Filter Chips (Scrollable Horizontal Bar) */}
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+        {/* Status Filter Chips (Scrollable Horizontal Bar with right-edge fade hint) */}
+        <div className="relative">
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 pr-6">
           {([
             ['all',      tx(lang, 'Hamısı',  'Все',     'All'),        tables.length,            ''],
             ...(currentUsername ? [['mine', tx(lang, 'Mənim', 'Мои', 'My'), myTablesCount, '★']] : []),
@@ -444,7 +491,7 @@ export default function MobileWaiterUI({
                 key={key}
                 type="button"
                 onClick={async () => { await nativeHapticImpact(ImpactStyle.Light); setStatusFilter(key); }}
-                className={`flex-none flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold transition-all whitespace-nowrap ${
+                className={`flex-none min-h-11 flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-bold transition-all whitespace-nowrap ${
                   isSelected
                     ? key === 'all'      ? 'bg-slate-200 text-slate-950 font-black shadow-md'
                     : key === 'mine'     ? 'bg-gradient-to-r from-amber-400 to-yellow-500 text-slate-950 font-black shadow-md shadow-amber-400/30'
@@ -452,7 +499,7 @@ export default function MobileWaiterUI({
                     : key === 'occupied' ? 'bg-rose-500 text-white shadow-md shadow-rose-500/30'
                     : key === 'ready'    ? 'bg-cyan-500 text-slate-950 font-black shadow-md shadow-cyan-500/35 animate-ready-glow'
                     : 'bg-purple-500 text-white shadow-md shadow-purple-500/30'
-                    : 'bg-slate-900/80 text-slate-400 border border-slate-800 hover:border-slate-700 hover:text-slate-300'
+                    : 'bg-slate-900/80 text-slate-300 border border-slate-800 hover:border-slate-700 hover:text-white'
                 }`}
               >
                 {icon && <span>{icon}</span>}
@@ -460,18 +507,20 @@ export default function MobileWaiterUI({
                 <span className={`rounded-full px-1.5 py-0.2 text-[10px] font-black ${
                   isSelected 
                     ? (key === 'all' || key === 'mine' || key === 'ready' ? 'bg-slate-950/20 text-slate-950' : 'bg-white/25 text-white') 
-                    : 'bg-slate-800 text-slate-400'
+                    : 'bg-slate-800 text-slate-300'
                 }`}>
                   {count}
                 </span>
               </button>
             );
           })}
+          </div>
+          <div className="pointer-events-none absolute right-0 top-0 bottom-0 w-8 bg-gradient-to-l from-[#0b101c] to-transparent" />
         </div>
       </div>
 
       {/* ─── MAIN TABLE MATRIX (RESPONSIVE PHONE & IPAD GRID) ─── */}
-      <main className="flex-1 overflow-y-auto p-3 sm:p-4 md:p-6 pb-28 md:pb-8">
+      <main className="flex-1 overflow-y-auto p-3 sm:p-4 md:p-6 pb-8">
         <div 
           className={`grid gap-2.5 sm:gap-3.5 ${
             mobileGridMode === 'comfort'
@@ -500,6 +549,10 @@ export default function MobileWaiterUI({
               <div
                 key={table.id}
                 onClick={() => handleTableTap(table)}
+                onPointerDown={() => handleTablePressStart(table)}
+                onPointerUp={handleTablePressEnd}
+                onPointerLeave={handleTablePressEnd}
+                onPointerCancel={handleTablePressEnd}
                 className={`group relative flex flex-col justify-between rounded-2xl sm:rounded-3xl p-3 sm:p-4 cursor-pointer transition-all duration-150 active:scale-[0.96] border ${
                   isReady
                     ? 'bg-gradient-to-b from-cyan-950/60 via-slate-900 to-cyan-950/80 border-cyan-400 ring-2 ring-cyan-400 animate-ready-glow'
@@ -658,34 +711,61 @@ export default function MobileWaiterUI({
         )}
       </main>
 
-      {/* ─── STICKY MOBILE BOTTOM SHIFT SUMMARY DOCK ─── */}
-      <footer className="fixed bottom-0 left-0 right-0 z-40 border-t border-slate-800/90 bg-[#0b101c]/95 backdrop-blur-xl px-4 py-2.5 sm:px-6 flex items-center justify-between shadow-[0_-8px_30px_rgba(0,0,0,0.6)]">
-        <div className="flex items-center gap-3">
-          <div className="text-xs font-bold text-slate-300">
-            <span className="text-rose-400 font-extrabold">{occupiedCount}</span> {tx(lang, 'dolu', 'занято', 'busy')}
-            <span className="mx-1.5 text-slate-400">•</span>
-            <span className="text-amber-400 font-extrabold">{myTablesCount}</span> {tx(lang, 'mənim', 'моих', 'mine')}
-            {readyCount > 0 && (
-              <>
-                <span className="mx-1.5 text-slate-400">•</span>
-                <span className="text-cyan-400 font-black animate-pulse">🔔 {readyCount} {tx(lang, 'hazır', 'готово', 'ready')}</span>
-              </>
+      {/* ─── LONG-PRESS QUICK ACTION SHEET (OCCUPIED TABLES) ─── */}
+      {quickActionTable && (
+        <div
+          className="fixed inset-0 z-[115] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-md p-0 sm:p-4"
+          onClick={() => setQuickActionTable(null)}
+        >
+          <div
+            className="w-full sm:max-w-sm rounded-t-[28px] sm:rounded-3xl border-t sm:border border-white/10 bg-slate-900 p-5 shadow-2xl space-y-3 text-white"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div>
+                <div className="text-lg font-black text-amber-400">{quickActionTable.label}</div>
+                <div className="text-xs font-semibold text-slate-300">
+                  {new Decimal(quickActionTable.total || 0).toFixed(2)} ₼
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label={tx(lang, 'Bağla', 'Закрыть', 'Close')}
+                onClick={() => setQuickActionTable(null)}
+                className="h-11 w-11 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-slate-200 font-bold"
+              >
+                ✕
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const target = quickActionTable;
+                setQuickActionTable(null);
+                onSelectTable(target);
+              }}
+              className="flex min-h-12 w-full items-center justify-center gap-2 rounded-2xl bg-amber-400 px-4 py-3 text-sm font-black text-slate-950 active:scale-95 transition"
+            >
+              <Utensils size={16} />
+              <span>{tx(lang, 'Sifarişi aç / Hesabı al', 'Открыть заказ / Счёт', 'Open order / Settle')}</span>
+            </button>
+            {onPrintPreCheck && (
+              <button
+                type="button"
+                onClick={() => {
+                  const target = quickActionTable;
+                  setQuickActionTable(null);
+                  void onPrintPreCheck(target);
+                }}
+                className="flex min-h-12 w-full items-center justify-center gap-2 rounded-2xl border border-cyan-400/40 bg-cyan-500/15 px-4 py-3 text-sm font-bold text-cyan-200 active:scale-95 transition"
+              >
+                <Receipt size={16} />
+                <span>{tx(lang, 'Aralıq hesab (Pre-check) çap et', 'Печать предчека', 'Print Pre-check')}</span>
+              </button>
             )}
           </div>
         </div>
-
-        <div className="flex items-center gap-2">
-          {/* Quick Refresh trigger */}
-          <button
-            type="button"
-            onClick={handleManualRefresh}
-            className="flex items-center gap-1.5 rounded-xl border border-slate-700/80 bg-slate-800 px-3 py-1.5 text-xs font-bold text-slate-200 active:scale-95 transition hover:bg-slate-700"
-          >
-            <RefreshCw size={13} className={isRefreshing ? 'animate-spin text-amber-400' : ''} />
-            <span>{tx(lang, 'Yenilə', 'Обновить', 'Refresh')}</span>
-          </button>
-        </div>
-      </footer>
+      )}
 
       {/* ─── 1-TAP FAST GUEST PICKER (BOTTOM SHEET ON MOBILE, MODAL ON IPAD) ─── */}
       {quickOpenTable && (
@@ -717,8 +797,9 @@ export default function MobileWaiterUI({
               </div>
               <button
                 type="button"
+                aria-label={tx(lang, 'Bağla', 'Закрыть', 'Close')}
                 onClick={() => setQuickOpenTable(null)}
-                className="h-9 w-9 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-slate-300 font-bold transition active:scale-90"
+                className="h-11 w-11 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-slate-200 font-bold transition active:scale-90"
               >
                 ✕
               </button>
